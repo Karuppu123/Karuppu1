@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>NSE Live Watchlist</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 14px; max-width: 900px; margin: auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+    h1 { font-size: 1.2rem; font-weight: 700; }
+    .status { font-size: 0.78rem; color: var(--muted); }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    input[type="text"], select {
+      background: var(--card); border: 1px solid var(--border); color: var(--text);
+      padding: 9px 12px; border-radius: 8px; font-size: 0.9rem; outline: none;
+    }
+    input[type="text"] { flex: 1; min-width: 140px; }
+    button, .file-label {
+      background: var(--accent); color: #0f172a; font-weight: 600; border: none;
+      padding: 9px 13px; border-radius: 8px; font-size: 0.85rem; cursor: pointer;
+    }
+    button.secondary { background: var(--card); color: var(--text); border: 1px solid var(--border); }
+    button.danger { background: rgba(239, 68, 68, 0.15); color: var(--red); border: 1px solid rgba(239, 68, 68, 0.4); }
+    input[type="file"] { display: none; }
+    .filters { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+    .pill {
+      padding: 6px 11px; border-radius: 999px; font-size: 0.8rem;
+      background: var(--card); color: var(--muted); border: 1px solid var(--border); cursor: pointer;
+    }
+    .pill.active { background: var(--accent); color: #0f172a; font-weight: 700; border-color: var(--accent); }
+    .table-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { padding: 11px 10px; text-align: right; border-bottom: 1px solid var(--border); }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .pos { color: var(--green); font-weight: 600; }
+    .neg { color: var(--red); font-weight: 600; }
+    .na { color: var(--muted); }
+    .empty-state {
+      text-align: center; padding: 38px 16px; color: var(--muted); font-size: 0.92rem; line-height: 1.5;
+    }
+    .remove-btn { background: transparent; color: var(--muted); border: none; font-size: 1rem; padding: 2px 6px; cursor: pointer; }
+    .remove-btn:hover { color: var(--red); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>NSE Live Watchlist</h1>
+      <div class="status" id="statusText">Add a symbol or upload Excel to start</div>
+    </div>
+    <button class="secondary" onclick="refreshAll(true)">Refresh</button>
+  </header>
+
+  <div class="controls">
+    <input type="text" id="addInput" placeholder="Add symbol (e.g. RELIANCE)" onkeydown="if(event.key==='Enter') addSymbol()" />
+    <button onclick="addSymbol()">+ Add</button>
+    <label class="file-label" for="excelFile">Upload Excel / CSV</label>
+    <input type="file" id="excelFile" accept=".xlsx,.xls,.csv" onchange="uploadExcel(event)" />
+  </div>
+
+  <div class="filters">
+    <span class="pill active" data-filter="ALL" onclick="setFilter('ALL', this)">All (<span id="countAll">0</span>)</span>
+    <span class="pill" data-filter="GAINERS" onclick="setFilter('GAINERS', this)">▲ Gainers</span>
+    <span class="pill" data-filter="LOSERS" onclick="setFilter('LOSERS', this)">▼ Losers</span>
+    <input type="text" id="searchInput" placeholder="Filter list..." oninput="renderTable()" style="max-width: 160px; padding: 6px 10px; font-size: 0.82rem;" />
+    <select id="sortSelect" onchange="renderTable()" style="padding: 6px 10px; font-size: 0.82rem;">
+      <option value="ORDER">Added Order</option>
+      <option value="SYMBOL">Symbol (A–Z)</option>
+      <option value="PCT_DESC">% Change (High–Low)</option>
+      <option value="PCT_ASC">% Change (Low–High)</option>
+      <option value="PRICE_DESC">Price (High–Low)</option>
+    </select>
+    <button class="danger" onclick="cleanInvalid()" style="padding: 6px 10px; font-size: 0.8rem;">Clean N/A</button>
+    <button class="danger" onclick="clearAll()" style="padding: 6px 10px; font-size: 0.8rem;">Clear All</button>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Symbol</th>
+          <th>Price (₹)</th>
+          <th>Change</th>
+          <th>Day High</th>
+          <th>Day Low</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="stockBody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "nse_user_watchlist_v1";
+    const CHUNK_SIZE = 60;
+
+    let symbols = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    let stockMap = {};
+    let currentFilter = "ALL";
+    let isFetching = false;
+
+    function saveSymbols() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(symbols));
+    }
+
+    function setFilter(filter, el) {
+      currentFilter = filter;
+      document.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
+      el.classList.add("active");
+      renderTable();
+    }
+
+    function addSymbol() {
+      const input = document.getElementById("addInput");
+      const raw = input.value.trim().toUpperCase().replace(/\.NS$|\.BO$/g, "");
+      if (!raw) return;
+      if (!symbols.includes(raw)) {
+        symbols.unshift(raw);
+        saveSymbols();
+        renderTable();
+        refreshAll(true);
+      }
+      input.value = "";
+    }
+
+    function removeSymbol(sym) {
+      symbols = symbols.filter(s => s !== sym);
+      delete stockMap[sym];
+      saveSymbols();
+      renderTable();
+    }
+
+    function cleanInvalid() {
+      symbols = symbols.filter(s => stockMap[s]?.status !== "N/A");
+      saveSymbols();
+      renderTable();
+    }
+
+    function clearAll() {
+      symbols = [];
+      stockMap = {};
+      saveSymbols();
+      renderTable();
+      document.getElementById("statusText").textContent = "Watchlist cleared";
+    }
+
+    async function uploadExcel(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const status = document.getElementById("statusText");
+      status.textContent = "Parsing file...";
+
+      const formData = new FormData();
+      formData.append("file", file);
+
+      try {
+        const res = await fetch("/api/upload", { method: "POST", body: formData });
+        const data = await res.json();
+        if (data.symbols && data.symbols.length) {
+          symbols = [...new Set([...symbols, ...data.symbols])];
+          saveSymbols();
+          renderTable();
+          status.textContent = `Imported ${data.symbols.length} symbols`;
+          refreshAll(true);
+        } else {
+          status.textContent = "No valid symbols found in file";
+        }
+      } catch (e) {
+        status.textContent = "Upload failed";
+      }
+      event.target.value = "";
+    }
+
+    async function refreshAll(force = false) {
+      if (isFetching && !force) return;
+      if (symbols.length === 0) {
+        renderTable();
+        document.getElementById("statusText").textContent = "Add a symbol or upload Excel to start";
+        return;
+      }
+
+      isFetching = true;
+      const status = document.getElementById("statusText");
+      status.textContent = `Updating ${symbols.length} stocks...`;
+
+      try {
+        for (let i = 0; i < symbols.length; i += CHUNK_SIZE) {
+          const chunk = symbols.slice(i, i + CHUNK_SIZE);
+          const res = await fetch("/api/prices", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ symbols: chunk })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            (data.stocks || []).forEach(item => {
+              stockMap[item.symbol] = item;
+            });
+            renderTable();
+          }
+        }
+        const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        status.textContent = `Live • Updated ${now}`;
+      } catch (e) {
+        status.textContent = "Network error — retrying automatically";
+      } finally {
+        isFetching = false;
+      }
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById("stockBody");
+      const query = document.getElementById("searchInput").value.trim().toUpperCase();
+      const sortBy = document.getElementById("sortSelect").value;
+      document.getElementById("countAll").textContent = symbols.length;
+
+      if (symbols.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Your watchlist is empty.<br/>Enter an NSE symbol above or upload an Excel/CSV file.</td></tr>';
+        return;
+      }
+
+      let list = symbols.map(sym => stockMap[sym] || { symbol: sym, status: "LOADING" });
+
+      if (query) {
+        list = list.filter(s => s.symbol.includes(query));
+      }
+      if (currentFilter === "GAINERS") {
+        list = list.filter(s => typeof s.pct_change === "number" && s.pct_change > 0);
+      } else if (currentFilter === "LOSERS") {
+        list = list.filter(s => typeof s.pct_change === "number" && s.pct_change < 0);
+      }
+
+      if (sortBy === "SYMBOL") {
+        list.sort((a, b) => a.symbol.localeCompare(b.symbol));
+      } else if (sortBy === "PCT_DESC") {
+        list.sort((a, b) => (b.pct_change ?? -9999) - (a.pct_change ?? -9999));
+      } else if (sortBy === "PCT_ASC") {
+                (data.stocks || []).forEach(item => {
+              stockMap[item.symbol] = item;
+            });
+            renderTable();
+          }
+        }
+        const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        status.textContent = `Live • Updated ${now}`;
+      } catch (e) {
+        status.textContent = "Network error — retrying automatically";
+      } finally {
+        isFetching = false;
+      }
+    }
+
+    function renderTable() {
+      const tbody = document.getElementById("stockBody");
+      const query = document.getElementById("searchInput").value.trim().toUpperCase();
+      const sortBy = document.getElementById("sortSelect").value;
+      document.getElementById("countAll").textContent = symbols.length;
+
+      if (symbols.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="empty-state">Your watchlist is empty.<br/>Enter an NSE symbol above or upload an Excel/CSV file.</td></tr>';
+        return;
+      }
+
+      let list = symbols.map(sym => stockMap[sym] || { symbol: sym, status: "LOADING" });
+
+      if (query) {
+        list = list.filter(s => s.symbol.includes(query));
+      }
+      if (currentFilter === "GAINERS") {
+        list = list.filter(s => typeof s.pct_change === "number" && s.pct_change > 0);
+      } else if (currentFilter === "LOSERS") {
+        list = list.filter(s => typeof s.pct_change === "number" && s.pct_change < 0);
+      }
+
+      if (sortBy === "SYMBOL") {
+        list.sort((a, b) => a.symbol.localeCompare(b.symbol));
+      } else if (sortBy === "PCT_DESC") {
+        list.sort((a, b) => (b.pct_change ?? -9999) - (a.pct_change ?? -9999));
+      } else if (sortBy === "PCT_ASC") {
+        list.sort((a, b) => (a.pct_change ?? 9999) - (b.pct_change ?? 9999));
+      } else if (sortBy === "PRICE_DESC") {
+        list.sort((a, b) => (b.price ?? -1) - (a.price ?? -1));
+      }
+
+      tbody.innerHTML = list.map(s => {
+        if (s.status === "LOADING") {
+          return '<tr><td><strong>' + s.symbol + '</strong></td><td colspan="4" class="na">Fetching...</td><td><button class="remove-btn" onclick="removeSymbol(\'' + s.symbol + '\')">✕</button></td></tr>';
+        }
+        if (s.status === "N/A" || s.price == null) {
+          return '<tr><td><strong>' + s.symbol + '</strong></td><td colspan="4" class="na">N/A</td><td><button class="remove-btn" onclick="removeSymbol(\'' + s.symbol + '\')">✕</button></td></tr>';
+        }
+        const cls = s.pct_change >= 0 ? "pos" : "neg";
+        const sign = s.pct_change >= 0 ? "+" : "";
+        return (
+          '<tr>' +
+            '<td><strong>' + s.symbol + '</strong></td>' +
+            '<td>₹' + s.price.toFixed(2) + '</td>' +
+            '<td class="' + cls + '">' + sign + s.change.toFixed(2) + ' (' + sign + s.pct_change.toFixed(2) + '%)</td>' +
+            '<td>₹' + s.high.toFixed(2) + '</td>' +
+            '<td>₹' + s.low.toFixed(2) + '</td>' +
+            '<td><button class="remove-btn" onclick="removeSymbol(\'' + s.symbol + '\')">✕</button></td>' +
+          '</tr>'
+        );
+      }).join("");
+    }
+
+    renderTable();
+    if (symbols.length > 0) refreshAll();
+    setInterval(() => refreshAll(false), 30000);
+  </script>
+</body>
+</html>
