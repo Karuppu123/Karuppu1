@@ -1,6 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <link rel="manifest" href="/manifest.json" />
+<meta name="theme-color" content="#0f172a" />
+<link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
   <title>NSE Live Watchlist</title>
@@ -320,5 +324,11 @@
     if (symbols.length > 0) refreshAll();
     setInterval(() => refreshAll(false), 30000);
   </script>
+  <script>
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+  </script>
+  
 </body>
 </html>
